@@ -13,9 +13,15 @@
 #define MULTICAST_IP_ADDR "239.255.0.1"
 #define MAXBUFLEN 30
 
-#define STATE_MULTICAST 0
-#define STATE_UNICAST 1
+#define UNICAST_PORT_NUMBER "7412"
+#define UNICAST_IP_ADDR "192.168.1.14"
 
+#define TOPIC_NAME "hello_world"
+
+#define STATE_MULTICAST_RECV 0 
+#define STATE_MULTICAST_SEND 1 
+#define STATE_UNICAST_RECV 2
+#define STATE_UNICAST_SEND 3
 
 auto now = []() {
         auto duration = std::chrono::steady_clock::now().time_since_epoch();
@@ -33,16 +39,23 @@ private:
 
     struct ip_mreq mreq;
 
-    struct sockaddr_storage their_addr; //sockaddr_storage = universal way of storing data supports sockaddr_in , sockaddr_in6 sockaddr_unix;
     socklen_t their_addr_len;
-    char buf [MAXBUFLEN];
+
+
+    
+public: 
+
     char s [INET6_ADDRSTRLEN];
+    char buf [MAXBUFLEN];
+    std::string tp;
+    struct sockaddr_storage their_addr; //sockaddr_storage = universal way of storing data supports sockaddr_in , sockaddr_in6 sockaddr_unix;
+    struct addrinfo dest_hints,*dest_struct;
+
 
     int numbytes;
 
 
     
-public: 
 
     void *get_in_addr(struct sockaddr_storage *sa){
         if (sa->ss_family == AF_INET) {
@@ -135,6 +148,16 @@ public:
     }
 
 
+    int send_msg(std::string msg){
+        numbytes= sendto(this->sockfd,msg.c_str(),msg.size()+1,0,this->dest_struct->ai_addr,this->dest_struct->ai_addrlen);
+        return numbytes;
+    }
+
+    void create_dest_struct(std::string ip, std::string port_number){
+        memset(&this->dest_hints,0,sizeof(dest_hints));
+        getaddrinfo(ip.c_str(),port_number.c_str(),&dest_hints,&dest_struct);
+    }
+
     Receiver(int hint_family,int hint_socktype,int hint_flags,std::string gai_ip, std::string gai_port){
 
 
@@ -160,19 +183,52 @@ int main(){
     multicaster.configure_socket_multicast_add();
 
 
-    int state= STATE_MULTICAST;
+    Receiver unicaster(AF_UNSPEC,SOCK_DGRAM,AI_PASSIVE,UNICAST_IP_ADDR,UNICAST_PORT_NUMBER);
+
+    int state= STATE_MULTICAST_RECV;
 
     auto start_time = now();
     auto end_time = start_time-2;
-
+    std::string topic_name="";
+    std::string port_number="-1";
+    std::string ip_number="";
     while(true){
-        if(state==STATE_MULTICAST){
+        // if(state==STATE_MULTICAST){
             if(now()>end_time){
+                std::cout<<"state: "<<state<<"\n";
                
+
+                // multicast receive
+                if(state==STATE_MULTICAST_RECV){
                 multicaster.receive_msg();
+                std::string multicast_msg(multicaster.buf);
+                int ind = multicast_msg.find("/");
+                topic_name= multicast_msg.substr(0,ind);
+                std::string ip_port_number = multicast_msg.substr(ind+1);
+                ind = ip_port_number.find("/");
+                ip_number=ip_port_number.substr(0,ind);
+                port_number=ip_port_number.substr(ind+1);
+
+
+                state=STATE_UNICAST_SEND;
+                // unicast sending its port and ip 
+                }
+                if(state==STATE_UNICAST_SEND){
+                    if(topic_name==TOPIC_NAME){
+                        unicaster.create_dest_struct(ip_number,port_number);
+                        unicaster.send_msg(TOPIC_NAME "/" UNICAST_IP_ADDR "/" UNICAST_PORT_NUMBER);
+                        state=STATE_UNICAST_RECV;
+                    }
+                }
+
+                if(state==STATE_UNICAST_RECV){
+                    unicaster.receive_msg();
+                }
+
+
                 end_time=now()+2;
             }
-        }
+        
 
     }
 

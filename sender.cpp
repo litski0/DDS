@@ -5,51 +5,15 @@
 #include <netdb.h>       
 #include <unistd.h>
 #include <fcntl.h>
+#include <netinet/in.h> 
+#include <arpa/inet.h>
 #include <chrono>
 
-// understanding the calss for multicasting 
-
-//1. getaddrinfo(node , service, hints, res);
-    
-    // node :
-        // could be anything IPV4,IPv6, "www.example.com" , "NULL"
-    
-    // service : 
-        // port number , or anything of string mentioned in your "/etc/services" 
-
-    // for this you wound require addrinfo hints, *res
-        // setup hints with ai_family ,  ai_socktype ai_flags;
-    
-    //would
-
-//2. socket(res->ai_family,res->ai_socktype,res->ai_protocol ) [This would create the endpoint]
-    // this requires res which was populated by getaddrinfo
-    
-//3. socktopt(sockfd,level,type, the custom value struct pointer, the custom value structs' size )
-
-    // level: Operates on different level Socket_layer, ip layer ,etc . .
-
-    // type: the type configuration you are setting 
-
-    // value : the struct contianing your desired values for the configuration you are changing
-
-    // size : the sizeof struct you passed in value , since you are passing it as a void * ;
 
 
-//4A. connect (sockfd, res->ai_addr, res->ai_addrlen ) [If you want to connect to a server, automatically binds]
+#include <sys/poll.h>
+#include <vector>
 
-//4B. listen(sockfd, backlog) [When you are the server] [for this you would require bind]
-
-//4B. accept(sockfd , (struct sockaddr *)&their_addr, &addr_size)   [struct sockaddr_storage their_addr; socklen_t addr_size;]
-
-//5. bind()
-    // socket returns a number which is file descriptor , to identifythe socket which we create
-
-//6A. send() and recv()
-
-//6B. sendto() and recvfrom()
-
-//7. close()
 
 
 
@@ -60,11 +24,17 @@
 
 
 #define UNICAST_PORT_NUMBER "7411"
-#define UNICAST_IP_ADDR ""
+#define UNICAST_IP_ADDR "192.168.1.14"
 
 
-#define STATE_MULTICAST 0
-#define STATE_UNICAST 1
+#define FD_COUNT 2  // number of file descriptor
+
+#define POLL_TIMEOUT 2  // every 2s referesh poll
+
+#define MAXBUFLEN 30
+
+#define STATE_UNICAST_SEND 1
+#define TOPIC_NAME "hello_world"
 
 
 auto now = []() {
@@ -77,15 +47,59 @@ auto now = []() {
 class Sender{
 public:
     u_char ttl;
-private:
-    int status;
     int sockfd;
-    struct addrinfo hints;
-    struct addrinfo *servinfo,*p;
-  
+    int fds_index;
+
+    static struct  pollfd ufds[FD_COUNT];
+    static std::vector<int>fds;
+    static std::vector<int> pollin_happend;
+    static std::vector<int> pollout_happend;
     int numbytes;
 
+
+    struct addrinfo *servinfo,*p;
+    char buf [MAXBUFLEN];
+    char s [INET6_ADDRSTRLEN];
+    struct addrinfo dest_hints,*dest_struct;
+
+
+
+private:
+    int status;
+ 
+    struct addrinfo hints;
+
+
+    struct ip_mreq mreq;
+    struct sockaddr_storage their_addr; //sockaddr_storage = universal way of storing data supports sockaddr_in , sockaddr_in6 sockaddr_unix;
+    socklen_t their_addr_len;
+
+
+  
+
 public:
+
+
+    void *get_in_addr(struct sockaddr_storage *sa){
+        if (sa->ss_family == AF_INET) {
+            return &(((struct sockaddr_in*)sa)->sin_addr);
+        }
+
+        return &(((struct sockaddr_in6*)sa)->sin6_addr);
+    }
+
+    static void init_ufds(std::vector<short>&flags){
+        for(int i =0 ; i<FD_COUNT; i++){
+            ufds[i].fd=fds[i];
+            ufds[i].events=flags[i];
+
+        }
+    }
+
+    static int init_poll(int timeout){
+        return poll(ufds,fds.size(),timeout);
+    }
+
 
     void init_hints(int family,int socktype,int flags){
         memset(&hints,0,sizeof(hints));
@@ -109,6 +123,8 @@ public:
     }
 
     int init_socket(){
+        
+        this->fds_index=-1;  
 
         for(p=servinfo;p!=NULL;p=p->ai_next){
 
@@ -127,7 +143,8 @@ public:
                 continue;
 
             }
-
+            Sender::fds.push_back(sockfd);
+            this->fds_index=fds.size()-1;
             break;
 
         }
@@ -148,12 +165,41 @@ public:
         }
     }
 
-    int send_msg(std::string msg){
-        return sendto(this->sockfd,msg.c_str(),msg.size()+1,0,p->ai_addr,p->ai_addrlen);
+    void configure_socket_multicast_add(){
+        mreq.imr_multiaddr = ((struct sockaddr_in*)p->ai_addr)->sin_addr;  
+        mreq.imr_interface.s_addr= htonl(INADDR_ANY);
+        configure_socket(IPPROTO_IP,IP_ADD_MEMBERSHIP,&this->mreq,sizeof(this->mreq));
+        
     }
 
+
+    int send_msg(std::string msg){
+        numbytes= sendto(this->sockfd,msg.c_str(),msg.size()+1,0,this->dest_struct->ai_addr,this->dest_struct->ai_addrlen);
+        return numbytes;
+    }
+
+    void receive_msg(){
+        their_addr_len = sizeof(their_addr);
+        numbytes = recvfrom(sockfd,buf,MAXBUFLEN-1,0,(struct sockaddr*)&their_addr,&their_addr_len);
+        buf[numbytes]='\0';
+        inet_ntop(their_addr.ss_family, get_in_addr(&their_addr),s , sizeof(s) );
+
+        std::cout<<"Bytes Recieved: "<<numbytes<<"\n";
+        std::cout<<"Msg: "<<buf<<"\n";
+        std::cout<<"Msg sender's IP: " << s <<"\n\n\n\n";
+
+
+    }
+
+    void create_dest_struct(std::string ip, std::string port_number){
+        memset(&this->dest_hints,0,sizeof(dest_hints));
+        getaddrinfo(ip.c_str(),port_number.c_str(),&dest_hints,&dest_struct);
+    }
+
+
+
     Sender(int hint_family,int hint_socktype,int hint_flags,std::string gai_ip, std::string gai_port){
-        
+
         init_hints(hint_family,hint_socktype,hint_flags);
         init_gai(gai_ip,gai_port);
         init_socket();
@@ -164,43 +210,141 @@ public:
     ~Sender(){
         close(sockfd);
         freeaddrinfo(this->servinfo);
+        if(fds_index!=-1)
+        fds.erase(fds.begin()+ this->fds_index);
        
     }
 
 };
 
 
+std::vector<int> Sender::fds;
+std::vector<int> Sender::pollin_happend(2);
+std::vector<int> Sender::pollout_happend(2);
+struct  pollfd Sender::ufds[FD_COUNT];
+
 
 int main (void){
+    int state= 0;
     Sender multicaster(AF_UNSPEC,SOCK_DGRAM,AI_PASSIVE,MULTICAST_IP_ADDR,MULTICAST_PORT_NUMBER);
-    
+                    // multicaster.send_msg("Hello World");
+                // std::cout<<"Sent a msg \n";
+                // end_time=now()+2;
     multicaster.ttl=1;
 
     multicaster.configure_socket(IPPROTO_IP,IP_MULTICAST_TTL,&multicaster.ttl,sizeof(multicaster.ttl));
+    multicaster.configure_socket_multicast_add();
 
     Sender unicaster(AF_UNSPEC,SOCK_DGRAM,AI_PASSIVE,UNICAST_IP_ADDR,UNICAST_PORT_NUMBER);
 
-    int state= STATE_MULTICAST;
+    std::vector<short>flags;
+    for(int i=0;i<FD_COUNT;i++){
+        flags.push_back(POLLOUT|POLLIN);
+    }
+    
+    Sender::init_ufds(flags);
+    
+
+   
 
     auto start_time = now();
-    auto end_time = start_time-2;
+    auto end_time = start_time-POLL_TIMEOUT;
+
+    int num_event =-1;
+
+    std::string topic_name;
+    std::string ip_number;
+    std::string port_number;
 
     
     while(true){
-        if(state==STATE_MULTICAST){
+      
+           
             
             
             auto current_time=now();
 
             if(current_time>end_time){
-                multicaster.send_msg("Hello World");
-                std::cout<<"Sent a msg \n";
-                end_time=now()+2;
+                // multicaster.send_msg("Hello World");
+                // std::cout<<"Sent a msg \n";
+                // end_time=now()+2;
+                num_event = Sender::init_poll(POLL_TIMEOUT);
+                end_time=now()+POLL_TIMEOUT;
+           
+            
+            
+
+            if(num_event == -1){
+                std::cout << "Poll Timeout\n" ;
+            }else{
+               
+                for(int i=0;i<FD_COUNT;i++){
+                    Sender::pollin_happend[i]=Sender::ufds[i].revents & POLLIN;
+                    Sender::pollout_happend[i]=Sender::ufds[i].revents & POLLOUT;
+                    
+
+                }
+
+                for(int i=0;i<FD_COUNT;i++){
+                    std::cout<<"pollin_happend["<<i<<"]: "<<Sender::pollin_happend[i]<<"\n";
+                    std::cout<<"pollout_happend["<<i<<"]: "<<Sender::pollin_happend[i]<<"\n";
+
+                }
+
+
+                for(int i =0 ; i<FD_COUNT;i++){
+                    if(Sender::pollin_happend[i]){
+                        // if(i==0){
+                        //     // std::cout<<"MultiCaster got some message\n";
+                        //     // multicaster.receive_msg();
+                        //     continue;
+
+                           
+                            
+
+                        // }
+                        if(i==1){
+                            std::cout<<"Unicaster got some message\n";
+                            unicaster.receive_msg();
+
+                            std::string unicast_msg(unicaster.buf);
+                            int ind = unicast_msg.find("/");
+                            topic_name= unicast_msg.substr(0,ind);
+                            std::string ip_port_number = unicast_msg.substr(ind+1);
+                            ind = ip_port_number.find("/");
+                            ip_number=ip_port_number.substr(0,ind);
+                            port_number=ip_port_number.substr(ind+1);
+                            state=STATE_UNICAST_SEND;
+
+                        }
+                    }
+
+                    if(Sender::pollout_happend[i]){
+                        if(i==0){
+                            std::cout<<"Multicaster ready to send Message\n";
+                            
+
+                            multicaster.create_dest_struct(MULTICAST_IP_ADDR,MULTICAST_PORT_NUMBER);
+                            multicaster.send_msg(TOPIC_NAME "/" UNICAST_IP_ADDR "/" UNICAST_PORT_NUMBER);
+                            std::cout<<"Multcaster bytes Send:"<<multicaster.numbytes<<"\n";
+
+                        }
+                        if (i==1)
+                        {
+                            if(state==STATE_UNICAST_SEND){
+                                unicaster.create_dest_struct(ip_number,port_number);
+                                unicaster.send_msg("Hello World");
+                                std::cout<<"Unicaster bytes Send : "<< unicaster.numbytes<<"\n";
+                            }
+                        }
+                        
+                    }
+                }
             }
         }
-        else if (state == STATE_UNICAST){
 
-        }
+        
+        
     }
 }
 
