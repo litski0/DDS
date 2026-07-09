@@ -287,7 +287,7 @@ int main (void){
 
                 for(int i=0;i<FD_COUNT;i++){
                     std::cout<<"pollin_happend["<<i<<"]: "<<Sender::pollin_happend[i]<<"\n";
-                    std::cout<<"pollout_happend["<<i<<"]: "<<Sender::pollin_happend[i]<<"\n";
+                    std::cout<<"pollout_happend["<<i<<"]: "<<Sender::pollout_happend[i]<<"\n";
 
                 }
 

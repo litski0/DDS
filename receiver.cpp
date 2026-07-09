@@ -16,7 +16,7 @@
 #define UNICAST_PORT_NUMBER "7412"
 #define UNICAST_IP_ADDR "192.168.1.14"
 
-#define TOPIC_NAME "hello_world"
+#define TOPIC_NAME "Hello_World"
 
 #define STATE_MULTICAST_RECV 0 
 #define STATE_MULTICAST_SEND 1 
